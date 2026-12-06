@@ -86,8 +86,9 @@ const Store = {
 
   async load() {
     if (USE_API) return this._apiLoad();
+    let raw = null;
     try {
-      const raw = localStorage.getItem(this.KEY);
+      raw = localStorage.getItem(this.KEY);
       this.data = raw ? JSON.parse(raw) : seedData();
     } catch (e) {
       this.data = seedData();
