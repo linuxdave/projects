@@ -1,1 +1,1 @@
-{"description":"Jira-style project board with team accounts and a shared workspace","engines":{"node":">=18"},"name":"projects-board","private":true,"scripts":{"start":"node server/server.js"},"version":"1.0.0"}
+{"description":"Jira-style project board with team accounts and a shared workspace","engines":{"node":">=18"},"name":"projects-board","private":true,"scripts":{"start":"node server/server.js"},"version":"1.0.0","dependencies":{"@aws-sdk/client-dynamodb":"^3.1185.0","@aws-sdk/client-s3":"^3.1185.0"}}

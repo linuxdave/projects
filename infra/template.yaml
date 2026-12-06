@@ -1,0 +1,150 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Projects board — App Runner service (from GitHub) backed by DynamoDB for
+  state and S3 for attachment files, with the session secret in Secrets
+  Manager.
+
+Parameters:
+  GitHubConnectionArn:
+    Type: String
+    Description: >-
+      ARN of the App Runner GitHub connection. Create it once in the App
+      Runner console (Connections -> Create connection -> GitHub) — a
+      CloudFormation template cannot create one.
+  RepoUrl:
+    Type: String
+    Default: https://github.com/linuxdave/projects
+    Description: GitHub repository App Runner builds from.
+  Branch:
+    Type: String
+    Default: main
+    Description: Branch App Runner deploys (auto-deploys on push).
+
+Resources:
+  StateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: projects-board-state
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  AttachmentsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  SessionSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: projects-board/session-secret
+      Description: Signs session cookies for the projects board app.
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+
+  AppRunnerInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: tasks.apprunner.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: projects-board-data-access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                Resource: !GetAtt StateTable.Arn
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub "${AttachmentsBucket.Arn}/*"
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref SessionSecret
+
+  ProjectsService:
+    Type: AWS::AppRunner::Service
+    Properties:
+      ServiceName: projects-board
+      SourceConfiguration:
+        AuthenticationConfiguration:
+          ConnectionArn: !Ref GitHubConnectionArn
+        AutoDeploymentsEnabled: true
+        CodeRepository:
+          RepositoryUrl: !Ref RepoUrl
+          SourceCodeVersion:
+            Type: BRANCH
+            Value: !Ref Branch
+          CodeConfiguration:
+            ConfigurationSource: API
+            CodeConfigurationValues:
+              Runtime: NODEJS_18
+              BuildCommand: npm install
+              StartCommand: npm start
+              Port: "8080"
+              RuntimeEnvironmentVariables:
+                - Name: PORT
+                  Value: "8080"
+                - Name: TABLE_NAME
+                  Value: !Ref StateTable
+                - Name: FILES_BUCKET
+                  Value: !Ref AttachmentsBucket
+              RuntimeEnvironmentSecrets:
+                - Name: SESSION_SECRET
+                  Value: !Ref SessionSecret
+      InstanceConfiguration:
+        Cpu: "0.25 vCPU"
+        Memory: "0.5 GB"
+        InstanceRoleArn: !GetAtt AppRunnerInstanceRole.Arn
+      HealthCheckConfiguration:
+        Protocol: HTTP
+        Path: /
+
+Outputs:
+  AppRunnerServiceUrl:
+    Description: Default App Runner URL — open this to register the first account.
+    Value: !Sub "https://${ProjectsService.ServiceUrl}"
+  StateTableName:
+    Description: DynamoDB table holding the workspace state document.
+    Value: !Ref StateTable
+  AttachmentsBucketName:
+    Description: Private S3 bucket holding attachment files.
+    Value: !Ref AttachmentsBucket
+  CustomDomainNextSteps:
+    Description: How to put projects.ivr.dev on this service.
+    Value: >-
+      In the App Runner console: open the projects-board service -> Custom
+      domains -> Link domain -> projects.ivr.dev. App Runner returns DNS
+      validation CNAME records plus a target hostname. At Squarespace DNS,
+      replace the existing "projects" CNAME (currently pointing at
+      linuxdave.github.io) with the validation records and a CNAME to the
+      App Runner target. The domain shows Active once the certificate
+      validates (minutes to a few hours). See AWS-DEPLOY.md.

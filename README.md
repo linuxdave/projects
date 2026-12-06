@@ -1,6 +1,6 @@
 # Projects — a Jira-style board app
 
-A small, polished project board with a Liquid Glass interface (frosted translucent panels, backdrop blur, rounded corners). Multiple projects, Kanban boards with drag-and-drop, a Gantt-style timeline view, ticket details with comments and file attachments, assignees, labels, priorities, start/due dates, and live search/filters. Team accounts with a shared workspace, backed by a zero-dependency Node server.
+A small, polished project board with a Liquid Glass interface (frosted translucent panels, backdrop blur, rounded corners). Multiple projects, Kanban boards with drag-and-drop, a Gantt-style timeline view, ticket details with comments and file attachments, assignees, labels, priorities, start/due dates, and live search/filters. Team accounts with a shared workspace, backed by a Node server that runs locally with zero dependencies or on AWS (App Runner + DynamoDB + S3).
 
 ## Files
 
@@ -9,9 +9,11 @@ A small, polished project board with a Liquid Glass interface (frosted transluce
 | `index.html` | Page structure: sign-in screen, sidebar, topbar, board/timeline, ticket drawer, new-project and import modals |
 | `styles.css` | The Liquid Glass design system (light + dark) |
 | `app.js` | Frontend logic, drag-and-drop, timeline rendering, and the API data layer |
-| `server/server.js` | Backend: auth, data API, attachment storage, import endpoints (Node built-ins only, no npm dependencies) |
-| `package.json` | Just a `start` script — `npm start` runs the server |
-| `render.yaml` | One-click deploy config for Render |
+| `server/server.js` | Backend: auth, data API, attachment storage, import endpoints. Node built-ins for local mode; AWS SDK v3 (lazily loaded) for DynamoDB/S3 mode |
+| `package.json` | `start` script plus the AWS SDK dependencies (only used when `TABLE_NAME`/`FILES_BUCKET` are set) |
+| `apprunner.yaml` | App Runner config for manual (repository-sourced) deployments |
+| `infra/template.yaml` | CloudFormation template: App Runner service, DynamoDB table, S3 bucket, Secrets Manager secret, scoped IAM role |
+| `AWS-DEPLOY.md` | Step-by-step AWS deployment and custom-domain guide |
 | `README.md` | This file |
 
 ## Run it locally
@@ -28,29 +30,30 @@ Environment variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PORT` | `3000` | Port to listen on |
-| `DATA_FILE` | `server/data.json` | Where users + workspace JSON are stored |
-| `FILES_DIR` | `files/` next to the data file | Where uploaded attachments are stored on disk |
-| `SESSION_SECRET` | *(random per boot)* | Signs session cookies. **Set this in production** — without it, sessions reset on every restart. Never commit a real value. |
+| `PORT` | `3000` | Port to listen on (App Runner sets `8080`) |
+| `TABLE_NAME` | *(unset)* | DynamoDB table for state storage. Setting it switches state storage from the local file to DynamoDB |
+| `FILES_BUCKET` | *(unset)* | S3 bucket for attachment files. Setting it switches attachment storage from local disk to S3 |
+| `AWS_REGION` | `us-east-1` | Region for the DynamoDB/S3 clients |
+| `DATA_FILE` | `server/data.json` | Local mode only: where users + workspace JSON are stored |
+| `FILES_DIR` | `files/` next to the data file | Local mode only: where uploaded attachments are stored on disk |
+| `SESSION_SECRET` | *(random per boot)* | Signs session cookies. **Set this in production** — without it, sessions reset on every restart. Never commit a real value. On AWS it's injected from Secrets Manager. |
 
 ## How your data is stored
 
-Everything lives server-side in one JSON file (`DATA_FILE`): user accounts (passwords hashed with scrypt + per-user salt — never plaintext) and the single shared workspace (projects, tickets, comments). The file is rewritten on every change (temp file + rename). Uploaded attachments are stored as files under `FILES_DIR`, with their metadata in the JSON store.
+One state document holds everything: user accounts (passwords hashed with scrypt + per-user salt — never plaintext) and the single shared workspace (projects, tickets, comments, attachment metadata). It's written through on every change, to one of two backends:
+
+- **AWS mode** (`TABLE_NAME` set): the document is a single DynamoDB item (`pk = "STATE"`, state as a JSON string). Note the DynamoDB 400 KB item ceiling — see `AWS-DEPLOY.md` for the growth path. Attachment bytes go to the `FILES_BUCKET` S3 bucket (object key = attachment id); the bucket is private and downloads stream through the server after the session check.
+- **Local mode** (default): the document is a JSON file (`DATA_FILE`, temp file + rename) and attachments are files under `FILES_DIR`.
+
+The AWS SDK is loaded lazily and only in AWS mode, so local runs need no `npm install`.
 
 Sessions are signed, httpOnly cookies (HMAC, 30-day expiry). Unauthenticated API calls return 401, and the frontend shows the sign-in screen until `GET /api/auth/me` succeeds.
 
 > `data.json`, the files directory, and `.env` files are covered by `.gitignore` — they contain account data and must never be committed, especially since this repo is public.
 
-## Deploy on Render
+## Deploy on AWS
 
-The included `render.yaml` is a one-click Blueprint:
-
-1. Push this repo to GitHub.
-2. In Render: **New → Blueprint**, pick the repo. The service builds with `echo ok` (no dependencies to install) and starts with `node server/server.js`.
-3. `SESSION_SECRET` is generated by Render automatically (`generateValue: true`) — no secret ever lives in the repo.
-4. Point `projects.ivr.dev` at the Render service (custom domain in Render settings + a CNAME at your DNS provider), or just use the `onrender.com` URL.
-
-**Free-tier caveat:** Render's free web services have an ephemeral filesystem, so `data.json` and uploaded files reset when the service restarts or redeploys, and the service sleeps when idle. For durable storage, attach a Render persistent disk and set `DATA_FILE` (and `FILES_DIR`) to paths on it, or move to a paid instance.
+Production hosting is **App Runner + DynamoDB + S3**, defined by the CloudFormation template in `infra/template.yaml`. Full steps — creating the one-time GitHub connection, deploying the stack, linking `projects.ivr.dev`, and retiring GitHub Pages — are in **[AWS-DEPLOY.md](AWS-DEPLOY.md)**. The session secret is generated by CloudFormation into Secrets Manager; no secret, account ID, or ARN ever lives in the repo.
 
 ## Views
 

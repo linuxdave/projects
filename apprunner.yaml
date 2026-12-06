@@ -1,0 +1,33 @@
+# App Runner configuration — used when the service's configuration source
+# is "Repository" (this file). The CloudFormation stack in
+# infra/template.yaml instead uses API-based configuration and injects the
+# real values itself, so if you deploy via the template you can ignore the
+# placeholders below.
+#
+# If you deploy manually from this file (App Runner console, no template):
+#   1. Replace the TABLE_NAME / FILES_BUCKET values with your table and
+#      bucket names.
+#   2. Uncomment the secrets block and put in the ARN of your Secrets
+#      Manager secret. Never commit a real ARN or secret value — the ARN
+#      contains your AWS account ID. (That's why it's a placeholder.)
+version: 1.0
+runtime: nodejs18
+build:
+  commands:
+    build:
+      - npm install
+run:
+  command: npm start
+  network:
+    port: 8080
+    env: PORT
+  env:
+    - name: TABLE_NAME
+      value: "REPLACE_WITH_DYNAMODB_TABLE_NAME"
+    - name: FILES_BUCKET
+      value: "REPLACE_WITH_S3_BUCKET_NAME"
+    - name: AWS_REGION
+      value: "us-east-1"
+  # secrets:
+  #   - name: SESSION_SECRET
+  #     value-from: "arn:aws:secretsmanager:us-east-1:ACCOUNT_ID:secret:projects-board/session-secret"

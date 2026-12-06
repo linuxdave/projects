@@ -1,6 +1,6 @@
 "use strict";
 /* ============================================================
-   Projects — backend server (zero external dependencies)
+   Projects — backend server
 
    - Serves the static frontend (index.html, styles.css, app.js)
      from the repo root.
@@ -9,11 +9,19 @@
    - One shared workspace: every registered user sees the same
      projects and tickets. The first registered user triggers
      seeding with the sample board.
-   - Data persists to a JSON file (DATA_FILE env var, or
-     ./data.json next to this file), written through on every
-     mutation (temp file + rename).
+   - Persistence has two modes behind one storage layer:
+       * AWS mode (TABLE_NAME set): the whole state document
+         (users + workspace + attachment metadata) lives in
+         DynamoDB as a single item; attachment bytes live in S3
+         when FILES_BUCKET is set. Uses AWS SDK v3, loaded lazily
+         so local dev needs no dependencies installed.
+       * Local mode (default): state in a JSON file (DATA_FILE
+         env var, or ./data.json next to this file) and attachment
+         bytes on disk (FILES_DIR). Written through on every
+         mutation (temp file + rename).
 
-   Run:  node server/server.js        (PORT env var, default 3000)
+   Run:  node server/server.js        (PORT env var, default 3000;
+                                       App Runner sets PORT=8080)
    ============================================================ */
 
 const http = require("node:http");
@@ -23,9 +31,10 @@ const path = require("node:path");
 
 const PORT = process.env.PORT || 3000;
 /* No fallback secret is ever hardcoded: in production the host provides
-   SESSION_SECRET (Render generates one — see render.yaml). Without it we
-   mint a random per-boot secret, which is safe but means existing sessions
-   stop working whenever the server restarts. */
+   SESSION_SECRET (on AWS, App Runner injects it from Secrets Manager —
+   see infra/template.yaml). Without it we mint a random per-boot secret,
+   which is safe but means existing sessions stop working whenever the
+   server restarts. */
 const SESSION_SECRET = process.env.SESSION_SECRET || (() => {
   console.warn("WARNING: SESSION_SECRET is not set — using a random per-boot secret. " +
     "Sessions will not survive restarts. Set SESSION_SECRET in the environment for production.");
@@ -34,6 +43,15 @@ const SESSION_SECRET = process.env.SESSION_SECRET || (() => {
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, "data.json");
 const FILES_DIR = process.env.FILES_DIR || path.join(path.dirname(DATA_FILE), "files");
 const ROOT = path.join(__dirname, "..");
+
+/* AWS mode switches. TABLE_NAME turns on DynamoDB state storage;
+   FILES_BUCKET turns on S3 attachment storage. Each falls back to the
+   local file/disk mode independently when unset. */
+const TABLE_NAME = process.env.TABLE_NAME || "";
+const FILES_BUCKET = process.env.FILES_BUCKET || "";
+const AWS_REGION = process.env.AWS_REGION || "us-east-1";
+const USE_DYNAMODB = Boolean(TABLE_NAME);
+const USE_S3 = Boolean(FILES_BUCKET);
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const COOKIE_NAME = "session";
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per attachment
@@ -112,16 +130,50 @@ function seedWorkspace() {
   return ws;
 }
 
-/* ---------- Persistence ---------- */
+/* ---------- Persistence ----------
+   One in-memory `db` document is the source of truth at runtime; every
+   mutation calls saveDb(), which writes the whole document through to
+   the active backend:
+     - DynamoDB (TABLE_NAME set): a single item, pk = "STATE", with the
+       document serialized as a JSON string attribute. (DynamoDB items
+       cap at 400 KB — see AWS-DEPLOY.md for the growth path.)
+     - Local file (default): DATA_FILE, temp file + rename.
+   The AWS SDK is required lazily, only in AWS mode, so local dev runs
+   with zero installed dependencies. */
 let db = { users: [], workspace: null };
 
-function loadDb() {
+let dynamo = null; // { client, GetItemCommand, PutItemCommand }, built on first use
+function dynamoClients() {
+  if (!dynamo) {
+    const { DynamoDBClient, GetItemCommand, PutItemCommand } = require("@aws-sdk/client-dynamodb");
+    dynamo = { client: new DynamoDBClient({ region: AWS_REGION }), GetItemCommand, PutItemCommand };
+  }
+  return dynamo;
+}
+
+function fileLoad() {
   try {
     const raw = fs.readFileSync(DATA_FILE, "utf8");
     const parsed = JSON.parse(raw);
     if (parsed && Array.isArray(parsed.users)) db = parsed;
   } catch (e) {
     if (e.code !== "ENOENT") console.error("Could not read data file, starting fresh:", e.message);
+  }
+  normalizeDb();
+}
+
+async function loadDb() {
+  if (!USE_DYNAMODB) { fileLoad(); return; }
+  const { client, GetItemCommand } = dynamoClients();
+  console.log(`State storage: DynamoDB table "${TABLE_NAME}" (${AWS_REGION})`);
+  const out = await client.send(new GetItemCommand({
+    TableName: TABLE_NAME,
+    Key: { pk: { S: "STATE" } },
+    ConsistentRead: true
+  }));
+  if (out.Item && out.Item.state && typeof out.Item.state.S === "string") {
+    const parsed = JSON.parse(out.Item.state.S);
+    if (parsed && Array.isArray(parsed.users)) db = parsed;
   }
   normalizeDb();
 }
@@ -142,7 +194,19 @@ function normalizeDb() {
   }
 }
 
-function saveDb() {
+async function saveDb() {
+  if (USE_DYNAMODB) {
+    const { client, PutItemCommand } = dynamoClients();
+    await client.send(new PutItemCommand({
+      TableName: TABLE_NAME,
+      Item: {
+        pk: { S: "STATE" },
+        state: { S: JSON.stringify(db) },
+        updatedAt: { N: String(Date.now()) }
+      }
+    }));
+    return;
+  }
   const tmp = DATA_FILE + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
   fs.renameSync(tmp, DATA_FILE);
@@ -283,7 +347,7 @@ async function handleAuth(req, res, pathname) {
     };
     db.users.push(user);
     if (!db.workspace) db.workspace = seedWorkspace(); // first user seeds the shared board
-    saveDb();
+    await saveDb();
     res.setHeader("Set-Cookie", sessionCookie(req, signSession(user.id), Math.floor(SESSION_TTL_MS / 1000)));
     return sendJson(res, 201, { user: publicUser(user) });
   }
@@ -343,7 +407,7 @@ async function handleApi(req, res, pathname) {
     };
     ws.projects.push(project);
     ws.seq[key] = 1;
-    saveDb();
+    await saveDb();
     return sendJson(res, 201, { project });
   }
 
@@ -372,7 +436,7 @@ async function handleApi(req, res, pathname) {
       createdAt: Date.now()
     };
     ws.tickets.push(ticket);
-    saveDb();
+    await saveDb();
     return sendJson(res, 201, { ticket });
   }
 
@@ -388,7 +452,7 @@ async function handleApi(req, res, pathname) {
       author: String(body.author || ""), text, at: Date.now(), attachments: []
     };
     ticket.comments.push(comment);
-    saveDb();
+    await saveDb();
     return sendJson(res, 201, { comment });
   }
 
@@ -400,7 +464,7 @@ async function handleApi(req, res, pathname) {
     for (const field of TICKET_FIELDS) {
       if (Object.prototype.hasOwnProperty.call(body, field)) ticket[field] = body[field];
     }
-    saveDb();
+    await saveDb();
     return sendJson(res, 200, { ticket });
   }
 
@@ -408,14 +472,51 @@ async function handleApi(req, res, pathname) {
     const idx = ws.tickets.findIndex((t) => t.id === ticketMatch[1]);
     if (idx === -1) return sendJson(res, 404, { error: "Ticket not found." });
     ws.tickets.splice(idx, 1);
-    saveDb();
+    await saveDb();
     return sendJson(res, 200, { ok: true });
   }
 
   return sendJson(res, 404, { error: "Not found" });
 }
 
-/* ---------- Attachments ---------- */
+/* ---------- Attachments ----------
+   Attachment metadata lives in the state document; the bytes live in
+   one of two places behind this small interface:
+     - S3 (FILES_BUCKET set): object key = attachment id. The bucket is
+       private — downloads are streamed back through this server after
+       the session check, never via public or presigned URLs.
+     - Local disk (default): FILES_DIR, file named by att.storedName. */
+let s3 = null; // { client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand }
+function s3Clients() {
+  if (!s3) {
+    const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require("@aws-sdk/client-s3");
+    s3 = { client: new S3Client({ region: AWS_REGION }), PutObjectCommand, GetObjectCommand, DeleteObjectCommand };
+  }
+  return s3;
+}
+
+async function storeFile(att, data) {
+  if (USE_S3) {
+    const { client, PutObjectCommand } = s3Clients();
+    await client.send(new PutObjectCommand({
+      Bucket: FILES_BUCKET, Key: att.id, Body: data, ContentType: att.type
+    }));
+    return;
+  }
+  fs.mkdirSync(FILES_DIR, { recursive: true });
+  fs.writeFileSync(path.join(FILES_DIR, att.storedName), data);
+}
+
+async function deleteStoredFile(att) {
+  if (USE_S3) {
+    const { client, DeleteObjectCommand } = s3Clients();
+    try { await client.send(new DeleteObjectCommand({ Bucket: FILES_BUCKET, Key: att.id })); }
+    catch (e) { /* already gone */ }
+    return;
+  }
+  try { fs.unlinkSync(path.join(FILES_DIR, att.storedName)); } catch (e) { /* already gone */ }
+}
+
 function readRawBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -532,10 +633,9 @@ async function handleUpload(req, res, owner) {
     storedName: id + safeExt,
     at: Date.now()
   };
-  fs.mkdirSync(FILES_DIR, { recursive: true });
-  fs.writeFileSync(path.join(FILES_DIR, att.storedName), filePart.data);
+  await storeFile(att, filePart.data);
   owner.attachments.push(att);
-  saveDb();
+  await saveDb();
   return sendJson(res, 201, { attachment: publicAttachment(att) });
 }
 
@@ -562,26 +662,41 @@ async function handleAttachments(req, res, pathname) {
   if (attMatch && req.method === "GET") {
     const found = findAttachment(attMatch[1]);
     if (!found) return sendJson(res, 404, { error: "Attachment not found." });
-    const filePath = path.join(FILES_DIR, found.att.storedName);
-    let data;
-    try { data = fs.readFileSync(filePath); }
-    catch (e) { return sendJson(res, 404, { error: "Attachment file is missing." }); }
     const type = /^[\w.+-]+\/[\w.+-]+$/.test(found.att.type) ? found.att.type : "application/octet-stream";
-    res.writeHead(200, {
+    const headers = {
       "Content-Type": type,
-      "Content-Length": data.length,
       "Content-Disposition": 'attachment; filename="' + found.att.name.replace(/["\r\n]/g, "_") + '"',
       "X-Content-Type-Options": "nosniff"
-    });
-    return res.end(data);
+    };
+    if (USE_S3) {
+      const { client, GetObjectCommand } = s3Clients();
+      let out;
+      try {
+        out = await client.send(new GetObjectCommand({ Bucket: FILES_BUCKET, Key: found.att.id }));
+      } catch (e) {
+        return sendJson(res, 404, { error: "Attachment file is missing." });
+      }
+      headers["Content-Length"] = out.ContentLength || found.att.size;
+      res.writeHead(200, headers);
+      out.Body.pipe(res);
+      return res;
+    }
+    const filePath = path.join(FILES_DIR, found.att.storedName);
+    let stat;
+    try { stat = fs.statSync(filePath); }
+    catch (e) { return sendJson(res, 404, { error: "Attachment file is missing." }); }
+    headers["Content-Length"] = stat.size;
+    res.writeHead(200, headers);
+    fs.createReadStream(filePath).pipe(res);
+    return res;
   }
 
   if (attMatch && req.method === "DELETE") {
     const found = findAttachment(attMatch[1]);
     if (!found) return sendJson(res, 404, { error: "Attachment not found." });
     found.list.splice(found.idx, 1);
-    try { fs.unlinkSync(path.join(FILES_DIR, found.att.storedName)); } catch (e) { /* already gone */ }
-    saveDb();
+    await deleteStoredFile(found.att);
+    await saveDb();
     return sendJson(res, 200, { ok: true });
   }
 
@@ -709,7 +824,7 @@ async function handleImport(req, res, pathname) {
         result.importedTickets++;
       }
     }
-    saveDb();
+    await saveDb();
     return sendJson(res, 200, result);
   }
 
@@ -720,7 +835,9 @@ async function handleImport(req, res, pathname) {
     if (typeof body.csv !== "string" || !body.csv.trim()) {
       return sendJson(res, 400, { error: "That CSV file looks empty." });
     }
-    return sendJson(res, 200, importCsvTickets(ws, project, body.csv));
+    const result = importCsvTickets(ws, project, body.csv);
+    await saveDb();
+    return sendJson(res, 200, result);
   }
 
   return null; // not an import route
@@ -823,14 +940,10 @@ function importCsvTickets(ws, project, csvText) {
     ws.tickets.push(ticket);
     result.imported++;
   }
-  saveDb();
-  return result;
+  return result; // caller persists (handleImport awaits saveDb)
 }
 
 /* ---------- Server ---------- */
-loadDb();
-fs.mkdirSync(FILES_DIR, { recursive: true });
-
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://localhost");
@@ -855,6 +968,20 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`Projects server listening on port ${PORT} (data file: ${DATA_FILE})`);
-});
+(async () => {
+  try {
+    await loadDb();
+  } catch (e) {
+    // Fail fast rather than boot with an empty state and overwrite real
+    // data on the first mutation.
+    console.error(`Could not load state from DynamoDB table "${TABLE_NAME}" (${AWS_REGION}): ${e.name}: ${e.message}`);
+    console.error("Refusing to start — check TABLE_NAME, AWS_REGION, and the instance role's DynamoDB permissions.");
+    process.exit(1);
+  }
+  if (!USE_S3) fs.mkdirSync(FILES_DIR, { recursive: true });
+  server.listen(PORT, () => {
+    const stateDesc = USE_DYNAMODB ? `DynamoDB table ${TABLE_NAME}` : `data file: ${DATA_FILE}`;
+    const filesDesc = USE_S3 ? `S3 bucket ${FILES_BUCKET}` : `files dir: ${FILES_DIR}`;
+    console.log(`Projects server listening on port ${PORT} (${stateDesc}; attachments: ${filesDesc})`);
+  });
+})();

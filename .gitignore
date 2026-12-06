@@ -20,3 +20,11 @@ uploads/
 node_modules/
 *.log
 logs/
+
+# AWS / SAM / CloudFormation local artifacts (may contain real ARNs/values)
+.aws-sam/
+samconfig.toml
+infra/params*.json
+infra/*.params.json
+packaged*.yaml
+template.packaged.yaml
