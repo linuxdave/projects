@@ -1,71 +1,100 @@
 # Projects — a Jira-style board app
 
-A small, polished project board with a Liquid Glass interface (frosted translucent panels, backdrop blur, rounded corners). Multiple projects, Kanban boards with drag-and-drop, ticket details with comments, assignees, labels, priorities, and live search/filters. No build step — plain HTML, CSS, and JavaScript.
+A small, polished project board with a Liquid Glass interface (frosted translucent panels, backdrop blur, rounded corners). Multiple projects, Kanban boards with drag-and-drop, a Gantt-style timeline view, ticket details with comments and file attachments, assignees, labels, priorities, start/due dates, and live search/filters. Team accounts with a shared workspace, backed by a zero-dependency Node server.
 
 ## Files
 
 | File | What it is |
 |---|---|
-| `index.html` | Page structure: sidebar, topbar, board, ticket drawer, new-project modal |
+| `index.html` | Page structure: sign-in screen, sidebar, topbar, board/timeline, ticket drawer, new-project and import modals |
 | `styles.css` | The Liquid Glass design system (light + dark) |
-| `app.js` | App logic, drag-and-drop, and the data layer |
+| `app.js` | Frontend logic, drag-and-drop, timeline rendering, and the API data layer |
+| `server/server.js` | Backend: auth, data API, attachment storage, import endpoints (Node built-ins only, no npm dependencies) |
+| `package.json` | Just a `start` script — `npm start` runs the server |
+| `render.yaml` | One-click deploy config for Render |
 | `README.md` | This file |
 
 ## Run it locally
 
-Any static file server works:
-
 ```bash
 cd projects-app
-python3 -m http.server 8000
-# open http://localhost:8000
+npm start            # or: node server/server.js
+# open http://localhost:3000
 ```
 
-Opening `index.html` directly from disk also works in most browsers.
+The server serves the frontend and the API from the same origin. First visit shows a **Create account** screen — the first account registered seeds the shared workspace with two sample projects (*IVR Platform* and *Home Projects*). Everyone who registers after that sees the same boards.
+
+Environment variables:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` | `3000` | Port to listen on |
+| `DATA_FILE` | `server/data.json` | Where users + workspace JSON are stored |
+| `FILES_DIR` | `files/` next to the data file | Where uploaded attachments are stored on disk |
+| `SESSION_SECRET` | *(random per boot)* | Signs session cookies. **Set this in production** — without it, sessions reset on every restart. Never commit a real value. |
 
 ## How your data is stored
 
-Everything is saved in the browser's **localStorage** (key `projects-app-v1`) through a small data layer (`Store` in `app.js`). First visit seeds two sample projects — *IVR Platform* and *Home Projects* — with realistic tickets so the board is alive immediately. Clearing the browser's site data resets back to the seed.
+Everything lives server-side in one JSON file (`DATA_FILE`): user accounts (passwords hashed with scrypt + per-user salt — never plaintext) and the single shared workspace (projects, tickets, comments). The file is rewritten on every change (temp file + rename). Uploaded attachments are stored as files under `FILES_DIR`, with their metadata in the JSON store.
 
-Because the data lives in one browser, **boards are not shared between people yet** — that's the backend phase below.
+Sessions are signed, httpOnly cookies (HMAC, 30-day expiry). Unauthenticated API calls return 401, and the frontend shows the sign-in screen until `GET /api/auth/me` succeeds.
 
-## Hosting on GitHub Pages with projects.ivr.dev
+> `data.json`, the files directory, and `.env` files are covered by `.gitignore` — they contain account data and must never be committed, especially since this repo is public.
 
-1. Push this folder to a GitHub repo (e.g. `projects-app`).
-2. In the repo: **Settings → Pages → Build and deployment → Deploy from a branch**, pick the branch (usually `main`) and root folder.
-3. Add a file named `CNAME` containing exactly:
-   ```
-   projects.ivr.dev
-   ```
-   (or set the custom domain in the same Pages settings screen, which creates it for you).
-4. At your DNS provider for `ivr.dev`, add a **CNAME record**: host `projects`, value `<your-github-username>.github.io`.
-5. Back in Pages settings, wait for the DNS check, then enable **Enforce HTTPS**.
+## Deploy on Render
 
-Result: the app is served at `https://projects.ivr.dev`, and every push to the repo updates it within a minute or two. Commits should be made under David's own GitHub account and username, in plain descriptive language, with no AI self-reference.
+The included `render.yaml` is a one-click Blueprint:
 
-## Backend phase (multi-user / team sharing)
+1. Push this repo to GitHub.
+2. In Render: **New → Blueprint**, pick the repo. The service builds with `echo ok` (no dependencies to install) and starts with `node server/server.js`.
+3. `SESSION_SECRET` is generated by Render automatically (`generateValue: true`) — no secret ever lives in the repo.
+4. Point `projects.ivr.dev` at the Render service (custom domain in Render settings + a CNAME at your DNS provider), or just use the `onrender.com` URL.
 
-GitHub Pages only serves static files, so shared boards need a small backend hosted elsewhere (Render or Railway free tiers both work):
+**Free-tier caveat:** Render's free web services have an ephemeral filesystem, so `data.json` and uploaded files reset when the service restarts or redeploys, and the service sleeps when idle. For durable storage, attach a Render persistent disk and set `DATA_FILE` (and `FILES_DIR`) to paths on it, or move to a paid instance.
 
-- **API** implementing the contract stubbed in `app.js`:
-  - `GET /api/state` — full board state
-  - `POST /api/projects`, `POST /api/projects/:id/tickets`
-  - `PATCH /api/tickets/:id` — update/move a ticket
-  - `DELETE /api/tickets/:id`
-  - `POST /api/tickets/:id/comments`
-- **Database** — Postgres (hosted free on Render/Railway/Neon) with tables for users, workspaces, projects, tickets, comments.
-- **Auth** — team logins (email/password or GitHub OAuth) with a bearer token the frontend sends on each request.
-- **Frontend switch** — in `app.js`, set `USE_API = true` and `API_BASE` to the backend URL. The UI code doesn't change; only the `Store` methods get implemented against the API.
-- **Nice-to-have after that:** real-time updates (WebSockets) so a ticket moved by one teammate appears on everyone else's board instantly, and per-workspace permissions.
+## Views
+
+- **Board** — five Kanban columns (Backlog / To Do / In Progress / In Review / Done) with drag-and-drop.
+- **Timeline** — Gantt-style view of the same project: one row per ticket, bars spanning start → due date (colored by status, with priority shown), a red today marker, month scale. Tickets without dates appear as diamond milestones on their creation date. Click any bar or diamond to open the ticket.
+
+Tickets have optional **start date** and **due date** fields, editable in the ticket drawer.
+
+## Attachments
+
+Tickets and individual comments can carry file attachments (attach button in the drawer; optional file picker in the comment form). Files up to **10 MB** are stored on the server; executable types (`.exe`, `.bat`, `.sh`, `.msi`, `.jar`, etc.) are blocked. Downloads require a signed-in session. Deleting an attachment removes both its metadata and the file on disk.
+
+## Import / export
+
+From the **Data** section in the sidebar:
+
+- **Export workspace (JSON)** — every project and ticket.
+- **Export this project (JSON)** — just the active project.
+- **Export tickets (CSV)** — the active project's tickets, with columns: Key, Title, Status, Priority, Assignee, Labels, Description, Start Date, Due Date.
+- **Import…** — accepts either format:
+  - **JSON**: choose **Merge** (default — projects with the same key are combined, imported tickets get fresh numbers so nothing collides) or **Replace** (wipes the workspace and uses only the file's contents). The result summary shows how many tickets were imported and skipped.
+  - **CSV**: imported into a project you pick. Column mapping is case-insensitive and matches a typical Jira export: `Title` (or `Summary`), `Status` (names like "In Progress"/"Closed" are mapped to board columns), `Priority` (incl. Jira's Critical/Blocker/Major/Minor/Trivial), `Assignee` (full name or email — matched to the person's first name), `Labels` (multiple Labels columns are combined; values split on `;` or `,`), `Description`, `Start Date`, `Due Date` (ISO `YYYY-MM-DD` or `M/D/YYYY`).
+
+Exports contain ticket data only — **attachment files are not included**, so imported tickets come back without their files.
+
+## API summary
+
+Auth: `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`.
+Data (all require a session): `GET /api/state`, `POST /api/projects`, `POST /api/projects/:id/tickets`, `PATCH /api/tickets/:id`, `DELETE /api/tickets/:id`, `POST /api/tickets/:id/comments`.
+Attachments: `POST /api/tickets/:id/attachments`, `POST /api/tickets/:id/comments/:commentId/attachments`, `GET /api/attachments/:id`, `DELETE /api/attachments/:id`.
+Import: `POST /api/import` (JSON, `{mode, data}`), `POST /api/import/csv` (`{projectId, csv}`).
 
 ## Features checklist
 
 - [x] Multiple projects (create from the sidebar)
 - [x] Kanban board: Backlog / To Do / In Progress / In Review / Done
+- [x] Timeline (Gantt) view with start/due dates and today marker
 - [x] Drag-and-drop tickets between columns (plus a status field in the drawer)
-- [x] Ticket detail drawer: title, status, priority, assignee, type, labels, description
+- [x] Ticket detail drawer: title, status, priority, assignee, type, labels, description, dates
 - [x] Comments with author picker and timestamps
+- [x] File attachments on tickets and comments (10 MB limit, executables blocked)
 - [x] Search across title, key, description, and labels
 - [x] Filters: assignee, priority, label
-- [x] Light/dark theme toggle (persisted)
-- [ ] Team accounts & shared sync (backend phase, above)
+- [x] Light/dark theme toggle (persisted per browser)
+- [x] Team accounts & shared workspace (this backend)
+- [x] Import/export: JSON (merge or replace) and CSV (Jira-style mapping)
+- [ ] Real-time updates (WebSockets) — changes appear on other screens after refresh, not instantly

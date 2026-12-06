@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: projects-board
+    env: node
+    plan: free
+    buildCommand: echo ok
+    startCommand: node server/server.js
+    envVars:
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: NODE_ENV
+        value: production

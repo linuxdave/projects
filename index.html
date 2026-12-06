@@ -14,7 +14,52 @@
   <div class="orb orb-3"></div>
 </div>
 
-<div class="app">
+<!-- Sign-in / register screen (shown until signed in) -->
+<div id="authScreen" class="auth-wrap" hidden>
+  <div class="auth-card glass-strong">
+    <div class="brand auth-brand">
+      <div class="brand-mark">◆</div>
+      <div>
+        <div class="brand-name">Projects</div>
+        <div class="brand-sub">ivr.dev — team boards</div>
+      </div>
+    </div>
+
+    <div class="auth-tabs" role="tablist">
+      <button id="tabLogin" class="auth-tab active" type="button">Sign in</button>
+      <button id="tabRegister" class="auth-tab" type="button">Create account</button>
+    </div>
+
+    <div id="authError" class="auth-error" hidden></div>
+
+    <form id="loginForm" class="auth-form">
+      <label class="field">Email
+        <input id="loginEmail" class="input" type="email" autocomplete="email" placeholder="you@example.com" required>
+      </label>
+      <label class="field">Password
+        <input id="loginPassword" class="input" type="password" autocomplete="current-password" placeholder="Your password" required>
+      </label>
+      <button class="btn btn-primary btn-block" type="submit">Sign in</button>
+    </form>
+
+    <form id="registerForm" class="auth-form" hidden>
+      <label class="field">Name
+        <input id="regName" class="input" type="text" autocomplete="name" placeholder="Your name" required>
+      </label>
+      <label class="field">Email
+        <input id="regEmail" class="input" type="email" autocomplete="email" placeholder="you@example.com" required>
+      </label>
+      <label class="field">Password <span class="hint">(8+ characters)</span>
+        <input id="regPassword" class="input" type="password" autocomplete="new-password" placeholder="Pick a password" required>
+      </label>
+      <button class="btn btn-primary btn-block" type="submit">Create account</button>
+    </form>
+
+    <p class="auth-note">Everyone with an account here shares the same workspace and boards.</p>
+  </div>
+</div>
+
+<div id="appRoot" class="app" hidden>
   <!-- Sidebar -->
   <aside class="sidebar glass">
     <div class="brand">
@@ -36,7 +81,19 @@
       <div id="teamList" class="team-list"></div>
     </div>
 
+    <div class="side-section">
+      <div class="side-label">Data</div>
+      <button id="exportJsonBtn" class="btn btn-ghost btn-block">Export workspace (JSON)</button>
+      <button id="exportProjectBtn" class="btn btn-ghost btn-block">Export this project (JSON)</button>
+      <button id="exportCsvBtn" class="btn btn-ghost btn-block">Export tickets (CSV)</button>
+      <button id="importBtn" class="btn btn-ghost btn-block">Import…</button>
+    </div>
+
     <div class="side-foot">
+      <div class="user-box">
+        <span id="currentUser" class="user-name"></span>
+        <button id="signOutBtn" class="btn btn-ghost">Sign out</button>
+      </div>
       <button id="themeToggle" class="btn btn-ghost btn-block">◐ Toggle theme</button>
     </div>
   </aside>
@@ -67,6 +124,10 @@
         <select id="filterLabel" class="select" title="Filter by label">
           <option value="">Any label</option>
         </select>
+        <div class="view-toggle" role="tablist" aria-label="View">
+          <button id="viewBoardBtn" class="view-tab active" type="button">Board</button>
+          <button id="viewTimelineBtn" class="view-tab" type="button">Timeline</button>
+        </div>
         <button id="newTicketBtn" class="btn btn-primary">＋ New ticket</button>
       </div>
     </header>
@@ -112,6 +173,12 @@
           <option value="chore">Chore</option>
         </select>
       </label>
+      <label>Start date
+        <input id="drawerStart" class="input" type="date">
+      </label>
+      <label>Due date
+        <input id="drawerDue" class="input" type="date">
+      </label>
     </div>
     <label class="field">Labels <span class="hint">(comma separated)</span>
       <input id="drawerLabels" class="input" placeholder="frontend, urgent">
@@ -124,12 +191,24 @@
       <button id="drawerDelete" class="btn btn-danger">Delete ticket</button>
     </div>
 
+    <div class="attachments">
+      <h3>Attachments</h3>
+      <div id="attachmentList" class="attachment-list"></div>
+      <div class="attach-new">
+        <input id="attachFile" class="input" type="file">
+        <button id="attachBtn" class="btn btn-ghost" type="button">Attach</button>
+      </div>
+      <p class="attach-hint">Max 10 MB per file. Executable files are blocked.</p>
+      <div id="attachError" class="auth-error" hidden></div>
+    </div>
+
     <div class="comments">
       <h3>Comments</h3>
       <div id="commentList" class="comment-list"></div>
       <div class="comment-new">
         <select id="commentAuthor" class="select"></select>
         <textarea id="commentText" class="input" rows="2" placeholder="Write a comment…"></textarea>
+        <input id="commentFile" class="input" type="file" title="Attach a file to this comment (optional)">
         <button id="commentAdd" class="btn btn-primary">Add comment</button>
       </div>
     </div>
@@ -149,6 +228,43 @@
     <div class="modal-actions">
       <button id="npCancel" class="btn btn-ghost">Cancel</button>
       <button id="npCreate" class="btn btn-primary">Create project</button>
+    </div>
+  </div>
+</div>
+
+<!-- Import modal -->
+<div id="importModal" class="modal-overlay" hidden>
+  <div class="modal glass-strong import-modal">
+    <h2>Import data</h2>
+    <label class="field">File <span class="hint">(.json export or .csv ticket list)</span>
+      <input id="importFile" class="input" type="file" accept=".json,.csv,application/json,text/csv">
+    </label>
+
+    <div id="importJsonOptions">
+      <span class="field-label">JSON import mode</span>
+      <label class="radio-row">
+        <input type="radio" name="importMode" value="merge" checked>
+        <span><b>Merge</b> — add to what's here. Projects with the same key are combined; imported tickets get fresh numbers.</span>
+      </label>
+      <label class="radio-row">
+        <input type="radio" name="importMode" value="replace">
+        <span><b>Replace</b> — wipe the whole workspace and use only the file's contents.</span>
+      </label>
+    </div>
+
+    <div id="importCsvOptions" hidden>
+      <label class="field">Import CSV into project
+        <select id="importProject" class="select"></select>
+      </label>
+      <p class="hint">Columns (case-insensitive): Title or Summary, Status, Priority, Assignee, Labels, Description, Start Date, Due Date — the shape of a typical Jira CSV export. Multiple Labels columns are combined.</p>
+    </div>
+
+    <p class="hint">Exports contain ticket data only — attachment files aren't included, so imported tickets come back without their files.</p>
+    <div id="importResult" class="import-result" hidden></div>
+    <div id="importError" class="auth-error" hidden></div>
+    <div class="modal-actions">
+      <button id="importCancel" class="btn btn-ghost">Close</button>
+      <button id="importRun" class="btn btn-primary">Import</button>
     </div>
   </div>
 </div>

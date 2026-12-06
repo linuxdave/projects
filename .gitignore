@@ -1,0 +1,22 @@
+# Runtime data — never commit (contains user accounts & password hashes)
+data.json
+**/data.json
+server/data.json
+*.local.json
+
+# Uploaded attachment files
+server/files/
+files/
+attachments/
+uploads/
+
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Dependencies & logs
+node_modules/
+*.log
+logs/
