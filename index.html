@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Projects — Boards</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>◆</text></svg>">
+</head>
+<body>
+<div class="bg-orbs" aria-hidden="true">
+  <div class="orb orb-1"></div>
+  <div class="orb orb-2"></div>
+  <div class="orb orb-3"></div>
+</div>
+
+<div class="app">
+  <!-- Sidebar -->
+  <aside class="sidebar glass">
+    <div class="brand">
+      <div class="brand-mark">◆</div>
+      <div>
+        <div class="brand-name">Projects</div>
+        <div class="brand-sub">ivr.dev</div>
+      </div>
+    </div>
+
+    <div class="side-section">
+      <div class="side-label">Projects</div>
+      <div id="projectList" class="project-list"></div>
+      <button id="newProjectBtn" class="btn btn-ghost btn-block">＋ New project</button>
+    </div>
+
+    <div class="side-section">
+      <div class="side-label">Team</div>
+      <div id="teamList" class="team-list"></div>
+    </div>
+
+    <div class="side-foot">
+      <button id="themeToggle" class="btn btn-ghost btn-block">◐ Toggle theme</button>
+    </div>
+  </aside>
+
+  <!-- Main -->
+  <main class="main">
+    <header class="topbar glass">
+      <div class="topbar-left">
+        <h1 id="projectTitle">Board</h1>
+        <span id="projectKey" class="key-chip"></span>
+      </div>
+      <div class="topbar-right">
+        <div class="search-wrap">
+          <span class="search-icon">⌕</span>
+          <input id="searchInput" type="search" placeholder="Search tickets…" autocomplete="off">
+        </div>
+        <select id="filterAssignee" class="select" title="Filter by assignee">
+          <option value="">Everyone</option>
+        </select>
+        <select id="filterPriority" class="select" title="Filter by priority">
+          <option value="">Any priority</option>
+          <option value="highest">Highest</option>
+          <option value="high">High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+          <option value="lowest">Lowest</option>
+        </select>
+        <select id="filterLabel" class="select" title="Filter by label">
+          <option value="">Any label</option>
+        </select>
+        <button id="newTicketBtn" class="btn btn-primary">＋ New ticket</button>
+      </div>
+    </header>
+
+    <div id="board" class="board"></div>
+    <div id="emptyState" class="empty glass" hidden>
+      <h2>No tickets match</h2>
+      <p>Try clearing the search or filters — or create a ticket.</p>
+    </div>
+  </main>
+</div>
+
+<!-- Ticket detail drawer -->
+<div id="drawerOverlay" class="overlay" hidden></div>
+<aside id="ticketDrawer" class="drawer glass-strong" hidden>
+  <div class="drawer-head">
+    <span id="drawerKey" class="key-chip"></span>
+    <button id="drawerClose" class="icon-btn" aria-label="Close">✕</button>
+  </div>
+  <div class="drawer-body">
+    <input id="drawerTitle" class="drawer-title" placeholder="Ticket title">
+    <div class="drawer-grid">
+      <label>Status
+        <select id="drawerStatus" class="select"></select>
+      </label>
+      <label>Priority
+        <select id="drawerPriority" class="select">
+          <option value="highest">Highest</option>
+          <option value="high">High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+          <option value="lowest">Lowest</option>
+        </select>
+      </label>
+      <label>Assignee
+        <select id="drawerAssignee" class="select"></select>
+      </label>
+      <label>Type
+        <select id="drawerType" class="select">
+          <option value="task">Task</option>
+          <option value="bug">Bug</option>
+          <option value="story">Story</option>
+          <option value="chore">Chore</option>
+        </select>
+      </label>
+    </div>
+    <label class="field">Labels <span class="hint">(comma separated)</span>
+      <input id="drawerLabels" class="input" placeholder="frontend, urgent">
+    </label>
+    <label class="field">Description
+      <textarea id="drawerDesc" class="input" rows="5" placeholder="What needs doing, and why?"></textarea>
+    </label>
+    <div class="drawer-actions">
+      <button id="drawerSave" class="btn btn-primary">Save changes</button>
+      <button id="drawerDelete" class="btn btn-danger">Delete ticket</button>
+    </div>
+
+    <div class="comments">
+      <h3>Comments</h3>
+      <div id="commentList" class="comment-list"></div>
+      <div class="comment-new">
+        <select id="commentAuthor" class="select"></select>
+        <textarea id="commentText" class="input" rows="2" placeholder="Write a comment…"></textarea>
+        <button id="commentAdd" class="btn btn-primary">Add comment</button>
+      </div>
+    </div>
+  </div>
+</aside>
+
+<!-- New project modal -->
+<div id="projectModal" class="modal-overlay" hidden>
+  <div class="modal glass-strong">
+    <h2>New project</h2>
+    <label class="field">Name
+      <input id="npName" class="input" placeholder="e.g. Website Redesign">
+    </label>
+    <label class="field">Key <span class="hint">(2–5 letters, e.g. WEB)</span>
+      <input id="npKey" class="input" maxlength="5" placeholder="WEB">
+    </label>
+    <div class="modal-actions">
+      <button id="npCancel" class="btn btn-ghost">Cancel</button>
+      <button id="npCreate" class="btn btn-primary">Create project</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
