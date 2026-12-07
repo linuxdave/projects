@@ -1,0 +1,31 @@
+# Keep the build context (and image) free of local/runtime material.
+node_modules
+.git
+.github
+.gitignore
+
+# Runtime data — must never ship in an image
+server/data.json
+server/files
+data.json
+files
+attachments
+uploads
+*.local.json
+
+# Secrets / env
+.env
+.env.*
+*.pem
+*.key
+
+# Docs and infra are not needed at runtime
+*.md
+infra
+CNAME
+JIRA-GAP-ANALYSIS.md
+
+# Logs / misc
+*.log
+logs
+.DS_Store

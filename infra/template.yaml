@@ -1,26 +1,40 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  Projects board — App Runner service (from GitHub) backed by DynamoDB for
-  state and S3 for attachment files, with the session secret in Secrets
-  Manager.
-
-Parameters:
-  GitHubConnectionArn:
-    Type: String
-    Description: >-
-      ARN of the App Runner GitHub connection. Create it once in the App
-      Runner console (Connections -> Create connection -> GitHub) — a
-      CloudFormation template cannot create one.
-  RepoUrl:
-    Type: String
-    Default: https://github.com/linuxdave/projects
-    Description: GitHub repository App Runner builds from.
-  Branch:
-    Type: String
-    Default: main
-    Description: Branch App Runner deploys (auto-deploys on push).
+  Projects board — supporting infrastructure for Amazon ECS Express Mode:
+  an ECR repository for the app image, DynamoDB for state, a private S3
+  bucket for attachments, the session secret in Secrets Manager, and the
+  three IAM roles Express Mode needs (task execution, infrastructure, and
+  the app's own task role). The Express service itself is created and
+  updated by .github/workflows/deploy.yml (create-or-update via the ECS
+  CLI) using this stack's outputs — see AWS-DEPLOY.md.
 
 Resources:
+  ImageRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: projects-board
+      ImageTagMutability: MUTABLE
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Keep only the 10 most recent images",
+                "selection": {
+                  "tagStatus": "any",
+                  "countType": "imageCountMoreThan",
+                  "countNumber": 10
+                },
+                "action": { "type": "expire" }
+              }
+            ]
+          }
+
   StateTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -59,15 +73,59 @@ Resources:
         PasswordLength: 64
         ExcludePunctuation: true
 
-  AppRunnerInstanceRole:
+  # Used by ECS itself to pull the image, write logs, and fetch the
+  # SESSION_SECRET value to inject into the container as an env var.
+  TaskExecutionRole:
     Type: AWS::IAM::Role
     Properties:
+      RoleName: projects-board-ecs-execution-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
           - Effect: Allow
             Principal:
-              Service: tasks.apprunner.amazonaws.com
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: projects-board-read-session-secret
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref SessionSecret
+
+  # Used by ECS Express Mode to provision and manage the load balancer,
+  # target groups, security groups, and auto scaling for the service.
+  InfrastructureRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: projects-board-ecs-infrastructure-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSInfrastructureRoleforExpressGatewayServices
+
+  # The app's own identity while running — the only role that can touch
+  # board data, scoped to exactly this table, this bucket, and this secret.
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: projects-board-task-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
             Action: sts:AssumeRole
       Policies:
         - PolicyName: projects-board-data-access
@@ -90,61 +148,40 @@ Resources:
                   - secretsmanager:GetSecretValue
                 Resource: !Ref SessionSecret
 
-  ProjectsService:
-    Type: AWS::AppRunner::Service
-    Properties:
-      ServiceName: projects-board
-      SourceConfiguration:
-        AuthenticationConfiguration:
-          ConnectionArn: !Ref GitHubConnectionArn
-        AutoDeploymentsEnabled: true
-        CodeRepository:
-          RepositoryUrl: !Ref RepoUrl
-          SourceCodeVersion:
-            Type: BRANCH
-            Value: !Ref Branch
-          CodeConfiguration:
-            ConfigurationSource: API
-            CodeConfigurationValues:
-              Runtime: NODEJS_18
-              BuildCommand: npm install
-              StartCommand: npm start
-              Port: "8080"
-              RuntimeEnvironmentVariables:
-                - Name: PORT
-                  Value: "8080"
-                - Name: TABLE_NAME
-                  Value: !Ref StateTable
-                - Name: FILES_BUCKET
-                  Value: !Ref AttachmentsBucket
-              RuntimeEnvironmentSecrets:
-                - Name: SESSION_SECRET
-                  Value: !Ref SessionSecret
-      InstanceConfiguration:
-        Cpu: "0.25 vCPU"
-        Memory: "0.5 GB"
-        InstanceRoleArn: !GetAtt AppRunnerInstanceRole.Arn
-      HealthCheckConfiguration:
-        Protocol: HTTP
-        Path: /
-
 Outputs:
-  AppRunnerServiceUrl:
-    Description: Default App Runner URL — open this to register the first account.
-    Value: !Sub "https://${ProjectsService.ServiceUrl}"
+  EcrRepositoryUri:
+    Description: ECR repository URI — the deploy workflow tags and pushes the app image here.
+    Value: !GetAtt ImageRepository.RepositoryUri
+  EcrRepositoryName:
+    Description: ECR repository name (set as the ECR_REPOSITORY repo variable).
+    Value: !Ref ImageRepository
+  ExecutionRoleArn:
+    Description: Task execution role ARN (set as the ECS_EXECUTION_ROLE_ARN repo variable).
+    Value: !GetAtt TaskExecutionRole.Arn
+  InfrastructureRoleArn:
+    Description: Express Mode infrastructure role ARN (set as the ECS_INFRASTRUCTURE_ROLE_ARN repo variable).
+    Value: !GetAtt InfrastructureRole.Arn
+  TaskRoleArn:
+    Description: App task role ARN (set as the ECS_TASK_ROLE_ARN repo variable).
+    Value: !GetAtt TaskRole.Arn
   StateTableName:
-    Description: DynamoDB table holding the workspace state document.
+    Description: DynamoDB table holding the workspace state document (set as the TABLE_NAME repo variable).
     Value: !Ref StateTable
   AttachmentsBucketName:
-    Description: Private S3 bucket holding attachment files.
+    Description: Private S3 bucket holding attachment files (set as the FILES_BUCKET repo variable).
     Value: !Ref AttachmentsBucket
-  CustomDomainNextSteps:
-    Description: How to put projects.ivr.dev on this service.
+  SessionSecretArn:
+    Description: Secrets Manager secret ARN for SESSION_SECRET (set as the SESSION_SECRET_ARN repo variable).
+    Value: !Ref SessionSecret
+  SessionSecretName:
+    Description: Secrets Manager secret name.
+    Value: projects-board/session-secret
+  NextSteps:
+    Description: What to do after this stack is up.
     Value: >-
-      In the App Runner console: open the projects-board service -> Custom
-      domains -> Link domain -> projects.ivr.dev. App Runner returns DNS
-      validation CNAME records plus a target hostname. At Squarespace DNS,
-      replace the existing "projects" CNAME (currently pointing at
-      linuxdave.github.io) with the validation records and a CNAME to the
-      App Runner target. The domain shows Active once the certificate
-      validates (minutes to a few hours). See AWS-DEPLOY.md.
+      1) Create the GitHub OIDC provider and deploy role in this account
+      (AWS-DEPLOY.md step 2). 2) Set the GitHub repo variables listed in
+      AWS-DEPLOY.md from the outputs above. 3) Push to main — the deploy
+      workflow builds the image, pushes it to ECR, and creates the ECS
+      Express Mode service. 4) Point projects.ivr.dev at the Express
+      service's load balancer (AWS-DEPLOY.md step 4).

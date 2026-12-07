@@ -21,7 +21,7 @@
          mutation (temp file + rename).
 
    Run:  node server/server.js        (PORT env var, default 3000;
-                                       App Runner sets PORT=8080)
+                                       the Docker image sets PORT=8080)
    ============================================================ */
 
 const http = require("node:http");
@@ -31,7 +31,7 @@ const path = require("node:path");
 
 const PORT = process.env.PORT || 3000;
 /* No fallback secret is ever hardcoded: in production the host provides
-   SESSION_SECRET (on AWS, App Runner injects it from Secrets Manager —
+   SESSION_SECRET (on AWS, ECS injects it from Secrets Manager —
    see infra/template.yaml). Without it we mint a random per-boot secret,
    which is safe but means existing sessions stop working whenever the
    server restarts. */
